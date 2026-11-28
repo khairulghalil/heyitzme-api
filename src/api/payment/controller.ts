@@ -1,12 +1,23 @@
 import type { Request, Response } from 'express';
 import { AppError } from '../../common';
 import { ERROR_MESSAGES } from '../../constants';
-import { createBillForUser, getPaymentForUser, processBillplzCallback } from './service';
+import { createBillForUser, getAvailablePaymentGateways, getPaymentForUser, processBillplzCallback } from './service';
 
 export const createCheckout = async (req: Request, res: Response) => {
 	try {
-		const result = await createBillForUser(req.user!.id, req.body?.plan);
+		const result = await createBillForUser(req.user!.id, req.body?.plan, req.body?.gatewayCode);
 		res.status(201).json({ success: true, data: result });
+	} catch (err) {
+		const message = err instanceof AppError ? err.message : 'An error occurred';
+		const statusCode = err instanceof AppError ? err.statusCode : 500;
+		res.status(statusCode).json({ success: false, message });
+	}
+};
+
+export const listPaymentGateways = async (_req: Request, res: Response) => {
+	try {
+		const gateways = await getAvailablePaymentGateways();
+		res.json({ success: true, data: gateways });
 	} catch (err) {
 		const message = err instanceof AppError ? err.message : 'An error occurred';
 		const statusCode = err instanceof AppError ? err.statusCode : 500;

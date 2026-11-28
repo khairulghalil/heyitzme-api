@@ -20,6 +20,14 @@ type BillplzBill = {
 	url: string;
 };
 
+type BillplzGateway = {
+	code: string;
+	active: boolean;
+	category: string;
+};
+
+let cachedGateways: { expiresAt: number; gateways: BillplzGateway[] } | null = null;
+
 const isPaidPlan = (plan: unknown): plan is PaidPlan => typeof plan === 'string' && plan in PLAN_PRICES_CENTS;
 
 const getBillplzBaseUrl = () => {
@@ -37,9 +45,11 @@ const getBillplzBaseUrl = () => {
 	return baseUrl.toString().replace(/\/$/, '');
 };
 
-const billplzRequest = async (path: string, init: RequestInit) => {
+const billplzRequest = async (path: string, init: RequestInit, version = 'v3') => {
 	const baseUrl = getBillplzBaseUrl();
-	return fetch(`${baseUrl}${path}`, {
+	const apiUrl = new URL(baseUrl);
+	apiUrl.pathname = apiUrl.pathname.replace(/\/api\/v\d+\/?$/, `/api/${version}`);
+	return fetch(`${apiUrl.toString().replace(/\/$/, '')}${path}`, {
 		...init,
 		headers: {
 			Authorization: `Basic ${btoa(`${workerEnv.BILLPLZ_SECRET_KEY}:`)}`,
@@ -48,8 +58,50 @@ const billplzRequest = async (path: string, init: RequestInit) => {
 	});
 };
 
-export const createBillForUser = async (username: string, requestedPlan: unknown) => {
+export const getAvailablePaymentGateways = async () => {
+	if (cachedGateways && cachedGateways.expiresAt > Date.now()) {
+		return cachedGateways.gateways;
+	}
+
+	let response: Response;
+	try {
+		response = await billplzRequest('/payment_gateways', { method: 'GET' }, 'v4');
+	} catch {
+		logger.error('Billplz request failed while fetching payment gateways');
+		throw new AppError(ERROR_MESSAGES.INTERNAL_SERVER_ERROR);
+	}
+
+	if (!response.ok) {
+		logger.error('Billplz rejected payment gateway lookup with status:', response.status);
+		throw new AppError(ERROR_MESSAGES.INTERNAL_SERVER_ERROR);
+	}
+
+	const result = (await response.json().catch(() => null)) as { payment_gateways?: BillplzGateway[] } | null;
+	if (!Array.isArray(result?.payment_gateways)) {
+		logger.error('Billplz returned an invalid payment gateway response');
+		throw new AppError(ERROR_MESSAGES.INTERNAL_SERVER_ERROR);
+	}
+
+	let gateways = result.payment_gateways.filter(
+		(gateway) => gateway && typeof gateway.code === 'string' && gateway.active === true && typeof gateway.category === 'string',
+	);
+	cachedGateways = { gateways, expiresAt: Date.now() + 60 * 60 * 1000 };
+
+	const sortedGateways = gateways.sort((a, b) => a.category.localeCompare(b.category));
+	return sortedGateways;
+};
+
+export const createBillForUser = async (username: string, requestedPlan: unknown, requestedGatewayCode: unknown) => {
 	if (!isPaidPlan(requestedPlan)) {
+		throw new AppError(ERROR_MESSAGES.BAD_REQUEST);
+	}
+	if (typeof requestedGatewayCode !== 'string' || !requestedGatewayCode.trim()) {
+		throw new AppError(ERROR_MESSAGES.BAD_REQUEST);
+	}
+
+	const gatewayCode = requestedGatewayCode.trim();
+	const gateways = await getAvailablePaymentGateways();
+	if (!gateways.some((gateway) => gateway.code === gatewayCode)) {
 		throw new AppError(ERROR_MESSAGES.BAD_REQUEST);
 	}
 
@@ -75,10 +127,10 @@ export const createBillForUser = async (username: string, requestedPlan: unknown
 		description: `YOUR PROFILE, ENDLESS CONNECTIONS`,
 		email: profile.registered_email.trim(),
 		name,
-		amount: String(amount),
+		amount: '3000',
 		callback_url: workerEnv.BILLPLZ_CALLBACK_URL,
-		reference_1_label: 'Username',
-		reference_1: username,
+		reference_1_label: 'Bank Code',
+		reference_1: gatewayCode,
 		reference_2_label: 'Plan Selected',
 		reference_2: requestedPlan.toUpperCase(),
 		deliver: 'false',
@@ -140,7 +192,8 @@ export const createBillForUser = async (username: string, requestedPlan: unknown
 	// 	throw new AppError(ERROR_MESSAGES.INTERNAL_SERVER_ERROR);
 	// }
 
-	return { billId: bill.id, paymentUrl: paymentUrl.toString(), amount, currency: 'MYR', plan: requestedPlan };
+	paymentUrl.searchParams.set('auto_submit', 'true');
+	return { billId: bill.id, paymentUrl: paymentUrl.toString(), amount, currency: 'MYR', plan: requestedPlan, gatewayCode };
 };
 
 const verifyBillplzSignature = async (payload: Record<string, unknown>) => {
