@@ -129,16 +129,13 @@ export const createBillForUser = async (username: string, requestedPlan: unknown
 		name,
 		amount: '3000',
 		callback_url: workerEnv.BILLPLZ_CALLBACK_URL,
+		redirect_url: workerEnv.BILLPLZ_REDIRECT_URL,
 		reference_1_label: 'Bank Code',
 		reference_1: gatewayCode,
 		reference_2_label: 'Plan Selected',
 		reference_2: requestedPlan.toUpperCase(),
 		deliver: 'false',
 	});
-
-	if (workerEnv.BILLPLZ_REDIRECT_URL) {
-		form.set('redirect_url', workerEnv.BILLPLZ_REDIRECT_URL);
-	}
 
 	let response: Response;
 	try {
@@ -234,6 +231,7 @@ const verifyBillplzSignature = async (payload: Record<string, unknown>) => {
 };
 
 export const processBillplzCallback = async (payload: Record<string, unknown>) => {
+	logger.info('Processing Billplz callback');
 	if (!(await verifyBillplzSignature(payload))) {
 		throw new AppError(ERROR_MESSAGES.FORBIDDEN);
 	}

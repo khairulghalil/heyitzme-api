@@ -10,5 +10,5 @@ export interface Env {
 	BILLPLZ_SECRET_KEY: string;
 	BILLPLZ_X_SIGNATURE_KEY: string;
 	BILLPLZ_CALLBACK_URL: string;
-	BILLPLZ_REDIRECT_URL?: string;
+	BILLPLZ_REDIRECT_URL: string;
 }
